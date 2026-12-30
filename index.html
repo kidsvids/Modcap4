@@ -1,0 +1,421 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mocap Studio</title><style>
+:root{color-scheme:dark;--bg:#08090c;--panel:#14161d;--line:#2a2e3b;--blue:#4c8dff;--violet:#8b6cff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#e6e8ef;font:13px system-ui,sans-serif;display:grid;height:100vh;grid:"h h h" auto "l v r" minmax(0,1fr) "f f f" auto/250px minmax(0,1fr) 250px}
+header{grid-area:h;display:flex;gap:6px;align-items:center;padding:6px 10px;border-bottom:1px solid var(--line);flex-wrap:wrap}header b{font-size:15px}#status{margin-left:auto;color:#aab}
+aside{background:var(--panel);padding:10px;overflow:auto;display:flex;flex-direction:column;gap:6px}#left{grid-area:l}#right{grid-area:r}aside>*{flex-shrink:0}h2{font-size:13px;margin:8px 0 0;color:var(--violet)}
+main{grid-area:v;min-height:0;overflow:hidden}footer{grid-area:f;background:var(--panel);border-top:1px solid var(--line);padding:8px}.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:4px 0}
+button,select,input,.file{background:#1d202a;color:inherit;border:1px solid var(--line);border-radius:5px;padding:5px 8px;font:inherit}button,.file{cursor:pointer;transition:border-color .15s}button:hover,.file:hover{border-color:var(--blue)}button:disabled{opacity:.4;cursor:default}:focus-visible{outline:2px solid var(--blue)}
+.primary{background:var(--blue);color:#08090c}.rec.on{background:#d9364f}.file input{display:none}input[type=number]{width:64px;margin-left:4px}input[type=range]{width:100%;padding:0}label select{margin-left:4px}
+#preview{position:relative;background:#000}#preview video,#preview canvas{width:100%;display:block}#preview canvas{position:absolute;inset:0;height:100%}#preview.mirrored{transform:scaleX(-1)}#timeline{width:100%;display:block}
+@media(max-width:850px){body{display:flex;flex-direction:column;height:auto}main{height:60vh;order:-1}header{order:-2}}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/","vision":"https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs"}}</script></head><body>
+<header><b>Mocap Studio</b><input id="project" value="Untitled" aria-label="Project name"><button id="new">New</button><button id="save">Save</button><select id="projects" aria-label="Saved projects"></select><button id="load">Load</button><button id="drop">Delete project</button><button id="projExport">Export project</button><label class="file">Import project<input type="file" id="projImport" accept=".json"></label><span id="status" role="status">Loading…</span></header>
+<aside id="left"><h2>Camera</h2><select id="cam"><option value="user">Front camera</option><option value="environment">Rear camera</option></select><button id="start" class="primary">Start camera</button><button id="stop">Stop camera</button>
+<label class="file">Upload video (tracking)<input type="file" id="vfile" accept="video/*"></label>
+<h2>Tracking</h2><label>Body model<select id="model"><option>lite</option><option>full</option><option>heavy</option></select></label><label><input type="checkbox" id="hands" checked> Hands and fingers</label><label><input type="checkbox" id="face" checked> Face (eyes, mouth, brows)</label><label><input type="checkbox" id="detail" checked> Max detail for video (slow)</label><label><input type="checkbox" id="mirror" checked> Mirror avatar</label><label><input type="checkbox" id="root" checked> Root motion</label><label>Smoothing<input type="range" id="smooth" min="0" max="0.9" step="0.05" value="0.5"></label><button id="floor">Recalibrate floor</button>
+<div id="preview"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div></aside>
+<main id="view"></main>
+<aside id="right"><h2>Avatar</h2><label class="file">Import GLB / GLTF / VRM<input type="file" id="avatar" accept=".glb,.gltf,.vrm"></label><button id="builtin">Use built-in avatar</button><button id="reset">Reset pose</button><details><summary>Bone mapping</summary><div id="map">Import a character to map its bones.</div></details>
+<h2>Recordings</h2><select id="clips" size="4"></select><button id="rename">Rename</button><button id="del">Delete</button>
+<h2>Export</h2><label>Frames per second<select id="fps"><option>24</option><option selected>30</option><option>60</option></select></label><button data-x="bvh">BVH</button><button data-x="glb">GLB</button><button data-x="json">JSON</button><button data-x="csv">CSV</button><button disabled>FBX unavailable</button><small>For FBX, import the GLB or BVH into Blender and export FBX there. Export uses the trim range and speed.</small></aside>
+<footer><div class="row"><button id="rec" class="rec">Record</button><button id="pause">Pause</button><button id="end">Stop</button><button id="play" class="primary">Play</button><button id="prev">Previous frame</button><button id="next">Next frame</button><label><input type="checkbox" id="loop" checked> Loop</label><label>Speed<select id="speed"><option>0.25</option><option>0.5</option><option selected>1</option><option>1.5</option><option>2</option></select></label><output id="info">No recording</output></div>
+<canvas id="timeline" height="34"></canvas><input type="range" id="scrub" min="0" max="0" value="0" aria-label="Frame">
+<div class="row"><button id="in">Set in</button><button id="out">Set out</button><button id="trim">Trim</button><button id="filter">Smooth clip</button><button id="foot">Fix foot sliding</button><button id="seam">Blend loop seam</button><button id="inplace">Root in place</button><button id="undo">Undo</button><button id="redo">Redo</button></div>
+<div class="row"><label>Joint<select id="joint"></select></label><label>X°<input type="number" id="rx" value="0" step="5"></label><label>Y°<input type="number" id="ry" value="0" step="5"></label><label>Z°<input type="number" id="rz" value="0" step="5"></label><label>Hips height (m)<input type="number" id="dy" value="0" step="0.05"></label><label>Falloff frames<input type="number" id="radius" value="8" min="0"></label><button id="key">Apply keyframe</button></div></footer>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFExporter} from 'three/addons/exporters/GLTFExporter.js';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {FilesetResolver,PoseLandmarker,HandLandmarker,FaceLandmarker,DrawingUtils} from 'vision';
+const R=(()=>{
+const V=(x=0,y=0,z=0)=>new THREE.Vector3(x,y,z), Q=()=>new THREE.Quaternion();
+const HIP=0.98;
+const DEF=[['Hips',null,0,HIP,0],['Spine','Hips',0,.12,0],['Chest','Spine',0,.18,0],['Neck','Chest',0,.22,0],['Head','Neck',0,.1,0]];
+const FINGERS=[['Thumb',1,.03,-.01,.03],['Index',5,.085,0,.025],['Middle',9,.09,0,.005],['Ring',13,.085,0,-.015],['Pinky',17,.075,0,-.033]];
+for(const [S,s] of [['Left',1],['Right',-1]]){
+  DEF.push([S+'UpperArm','Chest',.18*s,.16,0],[S+'ForeArm',S+'UpperArm',.28*s,0,0],[S+'Hand',S+'ForeArm',.26*s,0,0],[S+'UpLeg','Hips',.1*s,-.04,0],[S+'Leg',S+'UpLeg',0,-.43,0],[S+'Foot',S+'Leg',0,-.43,0]);
+  for(const [f,,x,y,z] of FINGERS){DEF.push([S+f+1,S+'Hand',x*s,y,z]);for(let k=2;k<4;k++)DEF.push([S+f+k,S+f+(k-1),.03*s,0,0]);}
+}
+function createRig(){
+  const root=new THREE.Group(), bones={}, order=[];
+  const mat=new THREE.MeshStandardMaterial({color:0x9aa4c4,roughness:.45,metalness:.3});
+  for(const [n,p,x,y,z] of DEF){const b=new THREE.Bone();b.name=n;b.position.set(x,y,z);(p?bones[p]:root).add(b);bones[n]=b;order.push(n);}
+  const limb=(bone,v,r)=>{const m=new THREE.Mesh(new THREE.CapsuleGeometry(r,Math.max(v.length()-r,.001),4,10),mat);m.position.copy(v).multiplyScalar(.5);m.quaternion.setFromUnitVectors(V(0,1,0),v.clone().normalize());bone.add(m);};
+  const radius=n=>/Thumb|Index|Middle|Ring|Pinky/.test(n)?.011:/Leg|Foot/.test(n)?.065:/Spine|Chest|Neck/.test(n)?.085:.042;
+  for(const n of order.slice(1)){const b=bones[n];if(!/(Thumb|Index|Middle|Ring|Pinky)1/.test(n))limb(b.parent,b.position.clone(),radius(n));}
+  limb(bones.Head,V(0,.17,0),.1);
+  for(const S of ['Left','Right']){limb(bones[S+'Foot'],V(0,-.04,.15),.04);for(const [f] of FINGERS)limb(bones[S+f+3],V(S=='Left'?.025:-.025,0,0),.01);}
+  const dark=new THREE.MeshBasicMaterial({color:0x10131c});
+  const part=(x,y,w,h)=>{const m=new THREE.Mesh(new THREE.SphereGeometry(1,16,8),dark);m.scale.set(w,h,.008);m.position.set(x,y,.1);m.userData={y,w,h};bones.Head.add(m);return m;};
+  const parts={eyeL:part(.036,.11,.014,.01),eyeR:part(-.036,.11,.014,.01),browL:part(.036,.14,.022,.004),browR:part(-.036,.14,.022,.004),mouth:part(0,.05,.028,.004)};
+  return {root,bones,order,parts,face:null};
+}
+function showFace(rig){
+  const f=rig.face||{},g=k=>f[k]||0,p=rig.parts;
+  for(const [k,S] of [['L','Left'],['R','Right']]){
+    const e=p['eye'+k],b=p['brow'+k];
+    e.scale.y=Math.max(.0015,e.userData.h*(1-g('eyeBlink'+S)+g('eyeWide'+S)*.6));
+    b.position.y=b.userData.y+(g('browInnerUp')+g('browOuterUp'+S)-g('browDown'+S))*.012;
+  }
+  p.mouth.scale.y=p.mouth.userData.h+g('jawOpen')*.03;
+  p.mouth.scale.x=p.mouth.userData.w*(1+(g('mouthSmileLeft')+g('mouthSmileRight'))*.3-g('mouthPucker')*.5);
+}
+function reset(rig){for(const n of rig.order)rig.bones[n].quaternion.identity();rig.bones.Hips.position.set(0,HIP,0);rig.face=null;}
+function basis(x,y){y=y.clone().normalize();x=x.clone().addScaledVector(y,-x.dot(y)).normalize();return Q().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x,y,V().crossVectors(x,y)));}
+function setWorld(b,q,a){const local=b.parent.getWorldQuaternion(Q()).invert().multiply(q);b.quaternion.slerp(local,a);}
+function aim(b,dir,axis,a){if(dir.lengthSq()<1e-8)return;const p=b.parent.getWorldQuaternion(Q());const t=Q().setFromUnitVectors(axis.clone().normalize().applyQuaternion(p),dir.clone().normalize()).multiply(p);b.quaternion.slerp(p.invert().multiply(t),a);}
+const relax=(b,a)=>b.quaternion.slerp(Q(),a*.3);
+/* world: 33 MediaPipe world landmarks; hands: [{side,lm}] */
+function solve(rig,world,hands,{mirror,alpha:a}){
+  const B=rig.bones, sign=mirror?-1:1;
+  const idx=i=>mirror&&i>=7?(i%2?i+1:i-1):i;
+  const P=i=>{const l=world[idx(i)];return V(l.x*sign,-l.y,-l.z);};
+  const ok=(...i)=>i.every(k=>(world[idx(k)].visibility??1)>.5);
+  const mid=(i,j)=>P(i).add(P(j)).multiplyScalar(.5);
+  const up=mid(11,12).sub(mid(23,24));
+  const hipQ=basis(P(23).sub(P(24)),up), chestQ=basis(P(11).sub(P(12)),up);
+  setWorld(B.Hips,hipQ,a);setWorld(B.Spine,hipQ.clone().slerp(chestQ,.5),a);setWorld(B.Chest,chestQ,a);
+  if(ok(0,7,8)){const x=P(7).sub(P(8)),f=P(0).sub(mid(7,8));setWorld(B.Head,basis(x,V().crossVectors(f,x)),a);}
+  for(const [S,o,s] of [['Left',0,1],['Right',1,-1]]){
+    const seg=(n,i,j,axis)=>ok(j)?aim(B[S+n],P(j).sub(P(i)),axis,a):relax(B[S+n],a);
+    seg('UpperArm',11+o,13+o,V(s));seg('ForeArm',13+o,15+o,V(s));
+    seg('UpLeg',23+o,25+o,V(0,-1));seg('Leg',25+o,27+o,V(0,-1));
+    if(ok(31+o))aim(B[S+'Foot'],P(31+o).sub(P(27+o)),B[S+'Foot'].userData.toe??V(0,-.06,.15),a);
+    const hand=hands.find(h=>h.side===(mirror?(S=='Left'?'Right':'Left'):S));
+    if(hand){
+      const H=i=>V(hand.lm[i].x*sign,-hand.lm[i].y,-hand.lm[i].z);
+      const z=H(5).sub(H(17)).normalize(), x=H(9).sub(H(0)).multiplyScalar(s);
+      x.addScaledVector(z,-x.dot(z)).normalize();
+      setWorld(B[S+'Hand'],Q().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x,V().crossVectors(z,x),z)),a);
+      for(const [f,base] of FINGERS)for(let k=1;k<4;k++)aim(B[S+f+k],H(base+k).sub(H(base+k-1)),V(s),a);
+    }else{
+      if(ok(15+o))aim(B[S+'Hand'],mid(17+o,19+o).sub(P(15+o)),V(s),a);else relax(B[S+'Hand'],a);
+      for(const [f] of FINGERS)for(let k=1;k<4;k++)relax(B[S+f+k],a);
+    }
+  }
+}
+function footPos(rig,S){rig.root.updateMatrixWorld(true);return rig.bones[S+'Foot'].getWorldPosition(V());}
+function applyFrame(rig,f){rig.order.forEach((n,i)=>rig.bones[n].quaternion.fromArray(f.q[i]));rig.bones.Hips.position.fromArray(f.p);rig.face=f.face||null;}
+const snapshot=(rig,t,lm)=>({t,p:rig.bones.Hips.position.toArray(),q:rig.order.map(n=>rig.bones[n].quaternion.toArray()),lm,face:rig.face});
+/* custom characters (T-pose rest expected) */
+const guess=(nodes,name)=>{
+  const side=name.startsWith('Left')?'l':name.startsWith('Right')?'r':'', part=name.replace(/^(Left|Right)/,'').toLowerCase();
+  const alias={hips:'hips|pelvis',spine:'spine',chest:'spine2|chest',upperarm:'upperarm|arm',forearm:'forearm|lowerarm',upleg:'upleg|upperleg|thigh',leg:'leg|lowerleg|calf|shin',pinky:'pinky|little'};
+  const clean=s=>s.toLowerCase().replace(/mixamorig\d*|[^a-z0-9]/g,'');
+  const m=part.match(/^([a-z]+?)([123])$/), core=m?`(hand)?(${alias[m[1]]||m[1]})(proximal|intermediate|distal|0?${m[2]})`:`(${alias[part]||part})`;
+  const sd=side?`(${side=='l'?'left|l':'right|r'})`:'';
+  const re=new RegExp(`^${sd}${core}$|^${core}${sd}$`);
+  return nodes.find(n=>re.test(clean(n.name)))?.name||'';
+};
+function bind(model,map,src){
+  model.updateMatrixWorld(true);
+  const list=src.order.map(n=>({n,b:map[n]&&model.getObjectByName(map[n])})).filter(e=>e.b);
+  for(const e of list){e.b.userData.rest??=e.b.quaternion.clone();e.b.userData.pos??=e.b.position.clone();}
+  for(const e of list){e.b.quaternion.copy(e.b.userData.rest);e.b.position.copy(e.b.userData.pos);}
+  model.updateMatrixWorld(true);
+  for(const e of list){e.w=e.b.getWorldQuaternion(Q());e.wp=e.b.getWorldPosition(V());}
+  return list;
+}
+function retarget(src,list){
+  src.root.updateMatrixWorld(true);
+  for(const e of list){
+    setWorld(e.b,src.bones[e.n].getWorldQuaternion(Q()).multiply(e.w),1);
+    if(e.n=='Hips'){const d=src.bones.Hips.position.clone().sub(V(0,HIP,0)).multiplyScalar(e.wp.y/HIP);e.b.position.copy(e.b.parent.worldToLocal(d.add(e.wp)));}
+    e.b.updateWorldMatrix(false,false);
+  }
+}
+return {HIP,setWorld,showFace,createRig,reset,solve,footPos,applyFrame,snapshot,guess,bind,retarget};
+})();
+const X=(()=>{
+function download(data,name){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data]));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);}
+const Q=a=>new THREE.Quaternion().fromArray(a);
+function sample(frames,t){
+  let i=0;while(i<frames.length-2&&frames[i+1].t<=t)i++;
+  const a=frames[i],b=frames[i+1]||a,u=b.t>a.t?Math.min(1,Math.max(0,(t-a.t)/(b.t-a.t))):0;
+  return {t,p:a.p.map((v,k)=>v+(b.p[k]-v)*u),q:a.q.map((q,k)=>Q(q).slerp(Q(b.q[k]),u).toArray()),lm:(u<.5?a:b).lm,face:(u<.5?a:b).face};
+}
+function resample(frames,fps,speed){
+  const t0=frames[0].t,n=Math.floor((frames.at(-1).t-t0)/speed*fps/1000)+1;
+  return Array.from({length:n},(_,i)=>({...sample(frames,t0+i*1000*speed/fps),t:i*1000/fps}));
+}
+function bvh(rig,frames,fps){
+  const out=['HIERARCHY'],seq=[],cm=v=>v.map(x=>(x*100).toFixed(4)).join(' ');
+  const walk=(b,d)=>{
+    const t='  '.repeat(d),i=rig.order.indexOf(b.name);seq.push(i);
+    out.push(`${t}${d?'JOINT':'ROOT'} ${b.name}`,t+'{',`${t}  OFFSET ${d?cm(b.position.toArray()):'0 0 0'}`,`${t}  CHANNELS ${d?3:'6 Xposition Yposition Zposition'} Zrotation Xrotation Yrotation`);
+    const kids=b.children.filter(c=>c.isBone);kids.forEach(c=>walk(c,d+1));
+    if(!kids.length){const end=b.name=='Head'?[0,.17,0]:b.name.includes('Foot')?[0,-.06,.15]:[b.name.startsWith('Left')?.025:-.025,0,0];out.push(t+'  End Site',t+'  {',`${t}    OFFSET ${cm(end)}`,t+'  }');}
+    out.push(t+'}');
+  };
+  walk(rig.bones.Hips,0);
+  out.push('MOTION',`Frames: ${frames.length}`,`Frame Time: ${(1/fps).toFixed(7)}`);
+  const e=new THREE.Euler();
+  for(const f of frames)out.push([cm(f.p),...seq.map(i=>{e.setFromQuaternion(Q(f.q[i]),'ZXY');return [e.z,e.x,e.y].map(r=>THREE.MathUtils.radToDeg(r).toFixed(4)).join(' ');})].join(' '));
+  return out.join('\n')+'\n';
+}
+/* pose(frame) applies a frame; targets are the nodes to bake */
+async function glb(root,targets,hips,frames,pose){
+  const times=frames.map(f=>f.t/1000),vals=targets.map(()=>[]),pos=[];
+  for(const f of frames){pose(f);targets.forEach((b,i)=>vals[i].push(...b.quaternion.toArray()));pos.push(...hips.position.toArray());}
+  const tracks=targets.map((b,i)=>new THREE.QuaternionKeyframeTrack(b.uuid+'.quaternion',times,vals[i]));
+  tracks.push(new THREE.VectorKeyframeTrack(hips.uuid+'.position',times,pos));
+  return new GLTFExporter().parseAsync(root,{binary:true,animations:[new THREE.AnimationClip('mocap',-1,tracks)]});
+}
+const csv=frames=>'frame,time_ms,landmark,x,y,z,visibility\n'+frames.flatMap((f,i)=>f.lm.map((l,k)=>[i,f.t.toFixed(2),k,...l].join(','))).join('\n');
+return {download,sample,resample,bvh,glb,csv};
+})();
+const $=id=>document.getElementById(id), say=s=>$('status').textContent=s;
+const on=(id,fn,ev='click')=>$(id).addEventListener(ev,async e=>{try{await fn(e);}catch(err){console.error(err);say(err.message||String(err));}});
+
+const renderer=new THREE.WebGLRenderer({antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));$('view').append(renderer.domElement);
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x0b0d13);
+const camera=new THREE.PerspectiveCamera(40,1,.1,100);camera.position.set(0,1.3,4);
+const orbit=new OrbitControls(camera,renderer.domElement);orbit.target.set(0,1,0);orbit.update();
+const sun=new THREE.DirectionalLight(0xffffff,2);sun.position.set(2,4,3);
+scene.add(new THREE.HemisphereLight(0x8b9cff,0x201830,1.5),sun,new THREE.GridHelper(10,20,0x6a55cc,0x252a3a));
+new ResizeObserver(()=>{const {clientWidth:w,clientHeight:h}=$('view');renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();}).observe($('view'));
+const rig=R.createRig();scene.add(rig.root);
+rig.order.forEach(n=>$('joint').add(new Option(n,n)));
+
+let custom=null,map={},binding=null;
+let vision,pose,hand,face,stream,lastVideo=-1,floorPx=0,z0=null,frames=0,fpsT=performance.now(),fps=0;
+let clips=[],cur=null,rec=null,playing=false,time=0,index=0,last=performance.now(),undo=[],redo=[];
+
+async function loadModels(){
+  say('Loading AI models…');
+  vision??=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+  const base='https://storage.googleapis.com/mediapipe-models/', m=$('model').value;
+  const make=async(T,path,extra)=>{const o=d=>({baseOptions:{modelAssetPath:base+path,delegate:d},runningMode:'VIDEO',...extra});try{return await T.createFromOptions(vision,o('GPU'));}catch{return T.createFromOptions(vision,o('CPU'));}};
+  const p=await make(PoseLandmarker,`pose_landmarker/pose_landmarker_${m}/float16/1/pose_landmarker_${m}.task`,{numPoses:1});
+  pose?.close();pose=p;
+  hand??=await make(HandLandmarker,'hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',{numHands:1,runningMode:'IMAGE'});
+  face??=await make(FaceLandmarker,'face_landmarker/face_landmarker/float16/1/face_landmarker.task',{numFaces:1,runningMode:'IMAGE',outputFaceBlendshapes:true,outputFacialTransformationMatrixes:true});
+  say('Models ready');
+}
+function releaseCamera(){stream?.getTracks().forEach(t=>t.stop());stream=null;stopRec();const v=$('video');v.pause();v.srcObject=null;v.removeAttribute('src');v.load();}
+function stopCamera(){releaseCamera();say('Camera off');}
+const waitFor=(v,ev,act)=>new Promise((res,rej)=>{
+  const done=e=>{clearTimeout(timer);v.removeEventListener(ev,done);v.removeEventListener('error',done);e?.type=='error'?rej(new Error('This video cannot be played. Try an MP4 (H.264) file.')):res();};
+  const timer=setTimeout(done,5000);v.addEventListener(ev,done);v.addEventListener('error',done);act();
+});
+let videoRun=0;
+function smoothFrames(f){const Qa=a=>new THREE.Quaternion().fromArray(a);const o=structuredClone(f);for(let i=1;i<f.length-1;i++){f[i].q=o[i].q.map((q,j)=>Qa(q).slerp(Qa(o[i-1].q[j]).slerp(Qa(o[i+1].q[j]),.5),.5).toArray());f[i].p=o[i].p.map((v,k)=>v/2+(o[i-1].p[k]+o[i+1].p[k])/4);}}
+async function trackVideo(file){
+  const run=++videoRun;releaseCamera();
+  const detail=$('detail').checked;
+  if(detail&&$('model').value!=='heavy'){$('model').value='heavy';await loadModels();}
+  else if(!pose||!hand||!face)await loadModels();
+  if(run!==videoRun)return;
+  const v=$('video'),url=URL.createObjectURL(file);
+  try{
+    say('Opening video…');v.muted=true;v.preload='auto';
+    await waitFor(v,'loadeddata',()=>{v.src=url;v.load();});
+    if(!isFinite(v.duration))await waitFor(v,'durationchange',()=>{v.currentTime=1e10;});
+    if(run!==videoRun)return;
+    if(!v.videoWidth||!isFinite(v.duration))throw new Error('Could not read this video. Try an MP4 (H.264) file.');
+    $('preview').classList.remove('mirrored');
+    floorPx=0;z0=null;playing=false;R.reset(rig);
+    const job=rec={frames:[],start:0,skip:0,paused:0,name:file.name.replace(/\.[^.]+$/,'')};
+    $('rec').classList.add('on');
+    const step=detail?1/60:1/30,total=Math.max(1,Math.floor(v.duration/step));
+    for(let i=0;i<total&&rec===job;i++){
+      while(job.paused&&rec===job)await new Promise(r=>setTimeout(r,100));
+      if(rec!==job)break;
+      await waitFor(v,'seeked',()=>{v.currentTime=i*step+.001;});
+      if(rec!==job)break;
+      track(performance.now(),i*step*1000);
+      say(`Tracking video… ${Math.round((i+1)/total*100)}%`);
+      await new Promise(r=>setTimeout(r,0));
+    }
+    if(rec===job){if(+$('smooth').value>0)smoothFrames(job.frames);stopRec();}
+  }catch(e){if(run===videoRun){stopRec();throw e;}}
+  finally{URL.revokeObjectURL(url);}
+}
+async function startCamera(){
+  if(!navigator.mediaDevices?.getUserMedia)throw new Error('Camera needs localhost or HTTPS.');
+  releaseCamera();say('Waiting for camera… allow permission if asked.');
+  const v=$('cam').value,low=(navigator.hardwareConcurrency||4)<=4;
+  const slow=setTimeout(()=>say('Camera not responding. Open this page directly in Chrome/Safari over HTTPS or localhost, and check camera permission.'),10000);
+  try{stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{...(v=='user'||v=='environment'?{facingMode:v}:{deviceId:{exact:v}}),width:{ideal:low?640:1280},height:{ideal:low?480:720}}});}
+  catch(e){throw new Error(e.name=='NotAllowedError'?'Camera permission denied. Allow it in your browser settings.':'Camera unavailable: '+e.message);}
+  finally{clearTimeout(slow);}
+  $('video').srcObject=stream;await $('video').play();
+  $('preview').classList.toggle('mirrored',v!='environment');
+  for(const d of await navigator.mediaDevices.enumerateDevices())if(d.kind=='videoinput'&&d.deviceId&&![...$('cam').options].some(o=>o.value==d.deviceId))$('cam').add(new Option(d.label||'Camera',d.deviceId));
+  if(!pose)await loadModels();
+  floorPx=0;z0=null;playing=false;say('Tracking. Step back until your whole body is visible.');
+}
+const cropCanvas=document.createElement('canvas');cropCanvas.width=cropCanvas.height=384;
+function crop(v,cx,cy,size){const g=cropCanvas.getContext('2d');g.clearRect(0,0,384,384);g.drawImage(v,cx-size/2,cy-size/2,size,size,0,0,384,384);return cropCanvas;}
+function trackFace(v,n,W,H,mirror,a){
+  if(!$('face').checked||(n[0].visibility??1)<.5){rig.face=null;return;}
+  const size=Math.max(Math.hypot((n[7].x-n[8].x)*W,(n[7].y-n[8].y)*H)*2.5,Math.hypot((n[11].x-n[12].x)*W,(n[11].y-n[12].y)*H)*.8,64);
+  const r=face.detect(crop(v,n[0].x*W,n[0].y*H,size)),m=r.facialTransformationMatrixes?.[0],b=r.faceBlendshapes?.[0];
+  if(!m||!b){rig.face=null;return;}
+  const q=new THREE.Quaternion(),pos=new THREE.Vector3(),sc=new THREE.Vector3();
+  new THREE.Matrix4().fromArray(m.data).decompose(pos,q,sc);
+  if(mirror){q.y*=-1;q.z*=-1;}
+  R.setWorld(rig.bones.Head,q,a);
+  rig.face=Object.fromEntries(b.categories.map(c=>[mirror?c.categoryName.replace(/Left|Right/,x=>x=='Left'?'Right':'Left'):c.categoryName,+c.score.toFixed(3)]));
+}
+function trackHands(v,n,W,H,draw){
+  const out=[];if(!$('hands').checked)return out;
+  for(const [side,e,w] of [['Left',13,15],['Right',14,16]]){
+    if((n[w].visibility??1)<.5)continue;
+    const wx=n[w].x*W,wy=n[w].y*H,dx=wx-n[e].x*W,dy=wy-n[e].y*H;
+    const size=Math.max(Math.hypot(dx,dy)*1.6,Math.hypot((n[11].x-n[12].x)*W,(n[11].y-n[12].y)*H)*.7,64),cx=wx+dx*.3,cy=wy+dy*.3;
+    const r=hand.detect(crop(v,cx,cy,size)),l=r.landmarks[0];if(!l)continue;
+    draw.drawConnectors(l.map(p=>({x:(cx+(p.x-.5)*size)/W,y:(cy+(p.y-.5)*size)/H,z:p.z})),HandLandmarker.HAND_CONNECTIONS,{color:'#fff'});
+    out.push({side,lm:r.worldLandmarks[0]});
+  }
+  return out;
+}
+function track(now,videoTime){
+  const v=$('video');if(!pose||v.readyState<2)return;
+  if(videoTime===undefined){if(!stream||v.currentTime===lastVideo)return;lastVideo=v.currentTime;}
+  const res=pose.detectForVideo(v,now);
+  const c=$('overlay'),ctx=c.getContext('2d'),W=c.width=v.videoWidth,H=c.height=v.videoHeight,draw=new DrawingUtils(ctx);
+  const n=res.landmarks[0],w=res.worldLandmarks[0];
+  if(!n){say('No person detected');return;}
+  say('Tracking');
+  draw.drawConnectors(n,PoseLandmarker.POSE_CONNECTIONS,{color:'#4c8dff'});draw.drawLandmarks(n,{color:'#8b6cff',radius:3});
+  const hands=trackHands(v,n,W,H,draw);
+  if(playing)return;
+  const mirror=$('mirror').checked;
+  const alpha=videoTime===undefined?1-+$('smooth').value:1;
+  R.solve(rig,w,hands,{mirror,alpha});
+  trackFace(v,n,W,H,mirror,alpha);
+  const mid=(a,i,j,k)=>(a[i][k]+a[j][k])/2;
+  const torso=Math.hypot(mid(w,11,12,'x')-mid(w,23,24,'x'),mid(w,11,12,'y')-mid(w,23,24,'y'));
+  const px=Math.hypot((mid(n,11,12,'x')-mid(n,23,24,'x'))*W,(mid(n,11,12,'y')-mid(n,23,24,'y'))*H);
+  const mpp=torso/Math.max(px,1),foot=Math.max(n[27].y,n[28].y)*H;
+  floorPx=foot>floorPx?foot:floorPx*.998+foot*.002;
+  const hips=rig.bones.Hips;hips.position.y=R.HIP;
+  const low=Math.min(R.footPos(rig,'Left').y,R.footPos(rig,'Right').y);
+  const feet=(n[27].visibility??1)>.5||(n[28].visibility??1)>.5;
+  if(feet)hips.position.y-=low-.08;
+  if($('root').checked){
+    z0??=W*mpp;
+    const lift=feet?(floorPx-foot)*mpp:0;if(lift>.04)hips.position.y+=lift;
+    hips.position.x+=((mid(n,23,24,'x')-.5)*W*mpp*(mirror?-1:1)-hips.position.x)*.4;
+    hips.position.z+=(z0-W*mpp-hips.position.z)*.15;
+  }else hips.position.x=hips.position.z=0;
+  if(rec&&!rec.paused)rec.frames.push(R.snapshot(rig,videoTime??now-rec.start-rec.skip,w.map(l=>[l.x,l.y,l.z,l.visibility??1])));
+}
+function stopRec(){
+  if(!rec)return;const f=rec.frames,name=rec.name;rec=null;$('rec').classList.remove('on');
+  if(f.length<2)return say('Nothing recorded: no person was detected.');
+  clips.push({name:name||'Take '+(clips.length+1),frames:f,keys:[]});select(clips.length-1);say('Recording saved. Use Save to keep it.');
+}
+function list(){$('clips').replaceChildren(...clips.map((c,i)=>new Option(c.name,i)));$('clips').value=clips.indexOf(cur);}
+function select(i){cur=clips[i]||null;undo=[];redo=[];playing=false;index=0;time=0;list();refresh();}
+function refresh(){if(!cur){$('scrub').max=0;$('info').value='No recording';R.reset(rig);draw();return;}$('scrub').max=cur.frames.length-1;cur.in=0;cur.out=cur.frames.length-1;show(Math.min(index,cur.out));}
+function show(i){if(!cur)return;index=Math.max(0,Math.min(cur.frames.length-1,i));const f=cur.frames[index];time=f.t;R.applyFrame(rig,f);draw();}
+function draw(){
+  const c=$('timeline'),g=c.getContext('2d'),W=c.width=c.clientWidth;g.clearRect(0,0,W,34);if(!cur)return;
+  const n=cur.frames.length,x=i=>i/(n-1||1)*(W-2);
+  g.fillStyle='#252a3a';g.fillRect(x(cur.in),8,x(cur.out)-x(cur.in),18);
+  g.fillStyle='#596080';for(let i=0;i<n;i+=Math.ceil(n/(W/5)))g.fillRect(x(i),22,1,4);
+  g.fillStyle='#8b6cff';cur.keys.forEach(k=>g.fillRect(x(k)-3,9,6,6));
+  g.fillStyle='#4c8dff';g.fillRect(x(index),0,2,34);$('scrub').value=index;
+  const d=(cur.frames.at(-1).t-cur.frames[0].t)/1000;
+  $('info').value=`Frame ${index+1}/${n}, ${d.toFixed(2)} s, captured at ${((n-1)/d||0).toFixed(1)} fps, display ${fps} fps`;
+}
+const copy=()=>structuredClone({frames:cur.frames,keys:cur.keys});
+function edit(fn){if(!cur||rec)return;playing=false;undo.push(copy());if(undo.length>20)undo.shift();redo=[];fn(cur.frames);refresh();}
+function history(from,to){if(!cur||!from.length)return;to.push(copy());Object.assign(cur,from.pop());refresh();}
+const Qa=a=>new THREE.Quaternion().fromArray(a);
+on('key',()=>edit(f=>{
+  const j=rig.order.indexOf($('joint').value),r=Math.max(0,+$('radius').value),dy=+$('dy').value;
+  const off=Qa([0,0,0,1]).setFromEuler(new THREE.Euler(...['rx','ry','rz'].map(k=>THREE.MathUtils.degToRad(+$(k).value))));
+  for(let i=Math.max(0,index-r);i<=Math.min(f.length-1,index+r);i++){const w=1-Math.abs(i-index)/(r+1);f[i].q[j]=Qa(f[i].q[j]).multiply(Qa([0,0,0,1]).slerp(off,w)).toArray();f[i].p[1]+=dy*w;}
+  cur.keys.push(index);
+}));
+on('filter',()=>edit(smoothFrames));
+on('foot',()=>edit(f=>{let dx=0,dz=0,prev=null;for(const fr of f){fr.p[0]+=dx;fr.p[2]+=dz;R.applyFrame(rig,fr);const l=R.footPos(rig,'Left'),r=R.footPos(rig,'Right'),S=l.y<r.y?'L':'R',p=S=='L'?l:r;if(prev&&prev.S==S&&p.y<.12){const ex=prev.x-p.x,ez=prev.z-p.z;if(Math.hypot(ex,ez)<.08){fr.p[0]+=ex;fr.p[2]+=ez;dx+=ex;dz+=ez;p.x=prev.x;p.z=prev.z;}}prev={S,x:p.x,z:p.z};}}));
+on('seam',()=>edit(f=>{const n=Math.min(15,f.length>>1);for(let k=0;k<n;k++){const fr=f[f.length-n+k],u=(k+1)/n;fr.q=fr.q.map((q,j)=>Qa(q).slerp(Qa(f[0].q[j]),u).toArray());fr.p=fr.p.map((v,i)=>v+(f[0].p[i]-v)*u);}}));
+on('inplace',()=>edit(f=>f.forEach(fr=>{fr.p[0]=fr.p[2]=0;})));
+on('trim',()=>edit(f=>{const a=cur.in,b=cur.out;if(b-a<1)throw new Error('Set an out point after the in point.');const t=f[a].t;cur.keys=cur.keys.filter(k=>k>=a&&k<=b).map(k=>k-a);cur.frames=f.slice(a,b+1).map(x=>({...x,t:x.t-t}));index=0;}));
+on('in',()=>{if(cur){cur.in=index;draw();}});on('out',()=>{if(cur){cur.out=index;draw();}});
+on('undo',()=>history(undo,redo));on('redo',()=>history(redo,undo));
+on('vfile',async e=>{const f=e.target.files[0];e.target.value='';if(f)await trackVideo(f);},'change');
+on('start',startCamera);on('stop',stopCamera);on('floor',()=>{floorPx=0;z0=null;});
+on('model',async()=>{if(pose)await loadModels();},'change');
+on('reset',()=>{playing=false;R.reset(rig);});
+on('rec',()=>{if(rec)return;if(!stream||!pose)throw new Error('Start the camera first.');playing=false;rec={frames:[],start:performance.now(),skip:0,paused:0};$('rec').classList.add('on');});
+on('pause',()=>{if(rec){if(rec.paused){rec.skip+=performance.now()-rec.paused;rec.paused=0;}else rec.paused=performance.now();say(rec.paused?'Recording paused':'Recording resumed');}else playing=false;});
+on('end',()=>{stopRec();playing=false;});
+on('play',()=>{if(!cur||rec)return;if(time>=cur.frames[cur.out].t||time<cur.frames[cur.in].t)time=cur.frames[cur.in].t;playing=true;});
+on('prev',()=>{playing=false;show(index-1);});on('next',()=>{playing=false;show(index+1);});
+on('scrub',e=>{playing=false;show(+e.target.value);},'input');
+on('clips',e=>select(+e.target.value),'change');
+on('rename',()=>{const n=cur&&prompt('Recording name',cur.name);if(n){cur.name=n;list();}});
+on('del',()=>{if(cur&&confirm('Delete this recording?')){clips.splice(clips.indexOf(cur),1);select(clips.length-1);}});
+
+document.querySelectorAll('[data-x]').forEach(btn=>btn.onclick=async()=>{try{
+  if(!cur)throw new Error('Record something first.');
+  const kind=btn.dataset.x,rate=+$('fps').value,fr=X.resample(cur.frames.slice(cur.in,cur.out+1),rate,+$('speed').value),name=cur.name.replace(/[^\w-]+/g,'_')+'.'+kind;
+  playing=false;let data;
+  if(kind=='bvh')data=X.bvh(rig,fr,rate);
+  if(kind=='csv')data=X.csv(fr);
+  if(kind=='json')data=JSON.stringify({fps:rate,units:'metres',joints:rig.order.map(n=>({name:n,parent:rig.bones[n].parent.isBone?rig.bones[n].parent.name:null,offset:rig.bones[n].position.toArray()})),frames:fr.map(({t,p,q,face})=>({timeMs:t,hips:p,rotations:q,face}))});
+  if(kind=='glb'){
+    const own=custom&&binding.some(e=>e.n=='Hips');
+    const targets=own?binding.map(e=>e.b):rig.order.map(n=>rig.bones[n]);
+    const shown=rig.root.visible;rig.root.visible=true;data=await X.glb(own?custom:rig.root,targets,own?binding.find(e=>e.n=='Hips').b:rig.bones.Hips,fr,f=>{R.applyFrame(rig,f);if(own)R.retarget(rig,binding);});rig.root.visible=shown;
+    show(index);
+  }
+  X.download(data,name);say(`Exported ${name}, ${fr.length} frames`);
+}catch(e){console.error(e);say(e.message);}});
+
+function useBuiltin(){if(custom)scene.remove(custom);custom=binding=null;rig.root.visible=true;$('map').textContent='Import a character to map its bones.';}
+on('builtin',useBuiltin);
+on('avatar',async e=>{
+  const file=e.target.files[0];if(!file)return;
+  const gltf=await new GLTFLoader().parseAsync(await file.arrayBuffer(),'');
+  useBuiltin();custom=gltf.scene;
+  const box=new THREE.Box3().setFromObject(custom),k=1.75/(box.max.y-box.min.y);custom.scale.multiplyScalar(k);custom.position.y-=box.min.y*k;
+  const nodes=[];custom.traverse(o=>{if(o.isBone)nodes.push(o);o.frustumCulled=false;});
+  if(!nodes.length){custom=null;throw new Error('This model has no skeleton.');}
+  scene.add(custom);rig.root.visible=false;map={};
+  $('map').replaceChildren(...rig.order.map(n=>{
+    map[n]=R.guess(nodes,n);const l=document.createElement('label'),s=document.createElement('select');
+    s.add(new Option('None',''));nodes.forEach(b=>s.add(new Option(b.name,b.name)));s.value=map[n];
+    s.onchange=()=>{map[n]=s.value;binding=R.bind(custom,map,rig);};l.append(n,s);return l;
+  }));
+  binding=R.bind(custom,map,rig);say(`Mapped ${binding.length} bones. Check Bone mapping for gaps. Use a .glb or self-contained .gltf in T-pose.`);
+  e.target.value='';
+},'change');
+
+const db=new Promise((res,rej)=>{const r=indexedDB.open('mocap',1);r.onupgradeneeded=()=>r.result.createObjectStore('p',{keyPath:'name'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});
+const tx=async(mode,fn)=>{const d=await db;return new Promise((res,rej)=>{const t=d.transaction('p',mode),r=fn(t.objectStore('p'));t.oncomplete=()=>res(r.result);t.onerror=()=>rej(t.error);});};
+const data=()=>({name:$('project').value.trim()||'Untitled',clips});
+const open=p=>{if(!Array.isArray(p?.clips))throw new Error('Not a project file.');$('project').value=p.name;clips=p.clips;select(clips.length-1);};
+const projects=async()=>$('projects').replaceChildren(...(await tx('readonly',s=>s.getAllKeys())).map(k=>new Option(k)));
+on('save',async()=>{await tx('readwrite',s=>s.put(data()));await projects();$('projects').value=data().name;say('Project saved in this browser');});
+on('load',async()=>{if($('projects').value)open(await tx('readonly',s=>s.get($('projects').value)));});
+on('drop',async()=>{const k=$('projects').value;if(k&&confirm('Delete saved project '+k+'?')){await tx('readwrite',s=>s.delete(k));await projects();}});
+on('new',()=>{if(confirm('Start a new project? Unsaved recordings will be lost.'))open({name:'Untitled',clips:[]});});
+on('projExport',()=>X.download(JSON.stringify(data()),data().name+'.mocap.json'));
+on('projImport',async e=>{if(e.target.files[0])open(JSON.parse(await e.target.files[0].text()));e.target.value='';},'change');
+
+renderer.setAnimationLoop(()=>{
+  const now=performance.now(),dt=now-last;last=now;
+  frames++;if(now-fpsT>1000){fps=Math.round(frames*1000/(now-fpsT));frames=0;fpsT=now;}
+  try{track(now);}catch(e){console.error(e);say('Tracking error: '+e.message);}
+  if(playing&&cur){
+    time+=dt*+$('speed').value;const a=cur.frames[cur.in].t,b=cur.frames[cur.out].t;
+    if(time>b){if($('loop').checked)time=a;else{time=b;playing=false;}}
+    R.applyFrame(rig,X.sample(cur.frames,time));
+    index=cur.frames.findLastIndex(f=>f.t<=time);draw();
+  }
+  R.showFace(rig);
+  if(custom&&binding){R.retarget(rig,binding);custom.traverse(o=>{if(o.morphTargetDictionary)for(const [k,i] of Object.entries(o.morphTargetDictionary))o.morphTargetInfluences[i]=rig.face?.[k]??0;});}
+  renderer.render(scene,camera);
+});
+if((navigator.hardwareConcurrency||4)>4)$('model').value='full';
+projects().catch(e=>say(e.message));
+loadModels().catch(e=>say('Could not load AI models (check your connection): '+e.message));
+</script></body></html>
